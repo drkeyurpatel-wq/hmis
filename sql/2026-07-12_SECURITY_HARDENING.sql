@@ -1,0 +1,13 @@
+-- Applied to bmuupgrzbfmddjwcqlss on 2026-07-12 via Supabase MCP migrations (record copy).
+-- sec_01: REVOKE create_staff_user/create_staff_batch FROM anon, authenticated (privilege-escalation stubs)
+-- sec_02/02b: 8 helper fns (hmis_sum_column, get_my_centre_ids, ...) — REVOKE FROM PUBLIC, GRANT authenticated
+--             (closed unauthenticated revenue-total leak; root cause was default PUBLIC EXECUTE grant)
+-- sec_03a-f: AR RPCs — centre-access guard wrappers + repaired schema-qualification bugs
+--            (refresh_claim_aging, get_ar_* were broken since creation: empty search_path + unqualified refs;
+--             hmis_claims.updated_at and hmis_bills.tpa_id never existed)
+-- sec_04:   12 analytics RPCs ALTER SET search_path='public' (repairs runtime failures; clients lack CREATE on public)
+-- sec_05/05b: 14 centre-param RPCs renamed *_core (revoked) + guarded wrappers via hmis_assert_centre_access();
+--            generate_pulse_all_centres → super-admin-only; clm_check_escalations/refresh_claim_aging → service-only;
+--            get_referral_dashboard/trend wrappers use the app's param names (fixes p_start_date/p_end_date 404 mismatch)
+-- Guard verified with simulated authenticated session: cross-centre DENIED (42501), own-centre ALLOWED.
+-- Full migration bodies live in Supabase: Dashboard → Database → Migrations (sec_01 .. sec_05b).
