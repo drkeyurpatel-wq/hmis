@@ -2,14 +2,14 @@
 
 ## Stack
 
-- Supabase (project: bmuupgrzbfmddjwcqlss, Mumbai region)
+- Supabase (project: bmuupgrzbfmddjwcqlss, Tokyo region `ap-northeast-1`; Indian patient data — confirm data-residency plan before go-live)
 - Vercel: hmis-brown.vercel.app
 - Repo: drkeyurpatel-wq/hmis
 
 ## Auth
 
 - Working. Keyur UID: 4193cb77-92d8-4d85-b1eb-3a6ad8a1ef75
-- Username-based login: `{username}@hmis.h1` internal pattern
+- Username-based login: user types `{username}`; login page maps it to `{username}@health1.in` (`app/auth/login/page.tsx`). A full email is accepted as-is.
 
 ## Go-Live Status (March 29, 2026)
 
