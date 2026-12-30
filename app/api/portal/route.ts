@@ -3,8 +3,9 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import crypto from 'crypto';
 import { logger } from '@/lib/logger';
+import { sendOtp, verifyOtp } from '@/lib/portal/otp-auth';
+import { createSupabaseOtpRepo, createWhatsAppOtpSender } from '@/lib/portal/supabase-otp-repo';
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
@@ -13,9 +14,6 @@ function adminSb() {
   if (!SUPABASE_URL || !SUPABASE_KEY) return null;
   return createClient(SUPABASE_URL, SUPABASE_KEY);
 }
-
-function generateOTP(): string { return Math.floor(100000 + Math.random() * 900000).toString(); }
-function generateToken(): string { return crypto.randomBytes(32).toString('hex'); }
 
 export async function POST(request: NextRequest) {
   const sb = adminSb();
@@ -30,79 +28,16 @@ export async function POST(request: NextRequest) {
       // SEND OTP
       // ============================================================
       case 'send_otp': {
-        const { phone } = body;
-        if (!phone || phone.length < 10) return NextResponse.json({ error: 'Valid phone required' }, { status: 400 });
-        const cleanPhone = phone.replace(/\D/g, '').slice(-10);
-
-        // Find patient by phone
-        const { data: patient } = await sb.from('hmis_patients').select('id, first_name, phone_primary')
-          .or(`phone_primary.ilike.%${cleanPhone}%`).eq('is_active', true).limit(1).single();
-        if (!patient) return NextResponse.json({ error: 'No patient found with this phone number' }, { status: 404 });
-
-        const otp = generateOTP();
-        const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString(); // 10 min
-
-        await sb.from('hmis_portal_tokens').insert({
-          patient_id: patient.id, phone: cleanPhone, otp_code: otp, otp_expires_at: expiresAt,
-        });
-
-        // Send OTP via WhatsApp Cloud API (if configured)
-        const WHATSAPP_API = process.env.WHATSAPP_API_URL;
-        const WHATSAPP_TOKEN = process.env.WHATSAPP_API_TOKEN;
-        let otpDelivered = false;
-        if (WHATSAPP_API && WHATSAPP_TOKEN) {
-          try {
-            const waRes = await fetch(WHATSAPP_API, {
-              method: 'POST',
-              headers: { 'Authorization': `Bearer ${WHATSAPP_TOKEN}`, 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                messaging_product: 'whatsapp', to: `91${cleanPhone}`,
-                type: 'template', template: { name: 'otp_verification', language: { code: 'en' },
-                  components: [{ type: 'body', parameters: [{ type: 'text', text: otp }] }] },
-              }),
-            });
-            const waData = await waRes.json();
-            otpDelivered = !!waData.messages?.[0]?.id;
-          } catch (err) {
-            logger.error('[PORTAL OTP] WhatsApp delivery failed', { error: String(err) });
-          }
-        } else {
-          console.warn('[PORTAL OTP] WhatsApp not configured. OTP stored in DB but not delivered. Phone:', cleanPhone);
-        }
-
-        return NextResponse.json({
-          success: true,
-          message: otpDelivered ? 'OTP sent to your WhatsApp' : 'OTP generated. Please contact reception if not received.',
-          patientName: patient.first_name,
-          delivered: otpDelivered,
-        });
+        const r = await sendOtp(createSupabaseOtpRepo(sb), createWhatsAppOtpSender(), { phone: body.phone, uhid: body.uhid });
+        return NextResponse.json(r.body, { status: r.status });
       }
 
       // ============================================================
       // VERIFY OTP
       // ============================================================
       case 'verify_otp': {
-        const { phone, otp } = body;
-        if (!phone || !otp) return NextResponse.json({ error: 'Phone and OTP required' }, { status: 400 });
-        const cleanPhone = phone.replace(/\D/g, '').slice(-10);
-
-        const { data: token } = await sb.from('hmis_portal_tokens')
-          .select('*').eq('phone', cleanPhone).eq('otp_code', otp).eq('is_verified', false)
-          .gte('otp_expires_at', new Date().toISOString()).order('created_at', { ascending: false }).limit(1).single();
-
-        if (!token) return NextResponse.json({ error: 'Invalid or expired OTP' }, { status: 401 });
-
-        const sessionToken = generateToken();
-        const sessionExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(); // 24hr
-
-        await sb.from('hmis_portal_tokens').update({
-          is_verified: true, session_token: sessionToken, session_expires_at: sessionExpiry,
-        }).eq('id', token.id);
-
-        // Log access
-        await sb.from('hmis_portal_access_log').insert({ patient_id: token.patient_id, action: 'login' });
-
-        return NextResponse.json({ success: true, sessionToken, patientId: token.patient_id, expiresAt: sessionExpiry });
+        const r = await verifyOtp(createSupabaseOtpRepo(sb), { phone: body.phone, otp: body.otp });
+        return NextResponse.json(r.body, { status: r.status });
       }
 
       // ============================================================
@@ -221,8 +156,8 @@ export async function POST(request: NextRequest) {
       default:
         return NextResponse.json({ error: 'Unknown action' }, { status: 400 });
     }
-  } catch (error: any) {
-    logger.error('[PORTAL]', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  } catch (error: unknown) {
+    logger.error('[PORTAL] request failed', { error: error instanceof Error ? error.message : 'unknown' });
+    return NextResponse.json({ error: 'Something went wrong. Please try again.' }, { status: 500 });
   }
 }
